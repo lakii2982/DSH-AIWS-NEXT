@@ -144,4 +144,34 @@ describe('RunnerEngine', () => {
     expect(done!.status).toBe('succeeded')
     expect(done!.agent).toBe('codex')
   })
+
+  it('paginates >300 events in watch() without losing tail events and drains cleanly on closeAsync()', async () => {
+    const stateDir = makeTempDir('dsh-orca-page-')
+    const engine = new RunnerEngine({ stateDir, proxyResolver: async () => noProxy })
+    engines.push(engine)
+
+    for (let i = 1; i <= 305; i++) {
+      engine.store.appendEvent({
+        runId: 'run-bulk',
+        sessionId: 'ses-bulk',
+        agent: 'codex',
+        kind: 'message',
+        text: `event-${i}`,
+        at: new Date().toISOString(),
+      })
+    }
+
+    const page1 = await engine.watch('ses-bulk', 0, 100)
+    expect(page1.events).toHaveLength(300)
+    expect(page1.latestSeq).toBe(page1.events.at(-1)!.seq)
+
+    const page2 = await engine.watch('ses-bulk', page1.latestSeq, 100)
+    expect(page2.events).toHaveLength(5)
+    expect(page2.events.at(-1)!.text).toBe('event-305')
+
+    const pendingWatch = engine.watch('ses-bulk', page2.latestSeq, 10_000)
+    await engine.closeAsync()
+    const afterClose = await pendingWatch
+    expect(afterClose.changed).toBe(false)
+  })
 })

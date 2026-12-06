@@ -213,6 +213,15 @@ export class AcpClient {
       )
     })
 
+    this.child.stdin?.on('error', (error) => {
+      this.failAll(
+        new AcpError(`ACP stdin error: ${error.message}`, {
+          handshake: !this.promptStarted,
+          partialText: this.answer || null,
+          sessionId: this.sessionId,
+        }),
+      )
+    })
     this.child.stdout?.on('data', (chunk: Buffer) => this.onStdout(chunk.toString('utf8')))
     this.child.stderr?.on('data', (chunk: Buffer) => this.onStderr(chunk.toString('utf8')))
     return this

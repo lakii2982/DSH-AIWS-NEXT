@@ -108,11 +108,25 @@ export function createOrcaTools(
           cwd: z.string().trim().min(1).max(1_000).optional(),
           model: z.string().trim().min(1).max(120).optional(),
           timeout_seconds: z.number().int().min(10).max(3600).optional(),
-          resume_cli_session_id: z.string().trim().min(1).max(200).optional(),
+          resume_run_id: z.string().trim().min(1).max(120).optional(),
         })
         .strict(),
       execute: async (input) => {
         const cwd = input.cwd || getDefaultCwd()
+        let resumeCliSessionId: string | undefined
+        if (input.resume_run_id) {
+          const prior = engine.getRun(input.resume_run_id)
+          if (!prior || prior.sessionId !== sessionId) {
+            throw new Error(`当前会话找不到可续聊的原运行：${input.resume_run_id}`)
+          }
+          if (prior.agent !== input.agent) {
+            throw new Error(`原运行 ${input.resume_run_id} 属于 ${prior.agent}，不能跨代理续聊`)
+          }
+          if (!prior.cliSessionId) {
+            throw new Error(`原运行 ${input.resume_run_id} 没有可续聊的会话编号`)
+          }
+          resumeCliSessionId = prior.cliSessionId
+        }
         const run = await engine.dispatch({
           sessionId,
           stepId: input.step_id,
@@ -122,7 +136,7 @@ export function createOrcaTools(
           cwd,
           model: input.model,
           timeoutMs: input.timeout_seconds ? input.timeout_seconds * 1000 : undefined,
-          resumeCliSessionId: input.resume_cli_session_id,
+          resumeCliSessionId,
         })
         return {
           run_id: run.id,

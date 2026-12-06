@@ -66,15 +66,6 @@ function isInsideGitRepo(dir: string): boolean {
   }
 }
 
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
 function scanArtifacts(outputDir: string): RunArtifact[] {
   if (!existsSync(outputDir)) return []
   const found: RunArtifact[] = []
@@ -128,6 +119,9 @@ export class RunnerEngine {
   private readonly binResolver: (agent: AgentId, bin: string, pathEnv?: string) => string | null
   private readonly proxyResolver: () => Promise<ProxyInfo>
   private cachedProxy: { value: ProxyInfo; at: number } | null = null
+  private closing = false
+  private closed = false
+  private closePromise: Promise<void> | null = null
 
   constructor(opts: RunnerEngineOptions = {}) {
     this.stateDir = opts.stateDir ?? join(homedir(), '.dsh', 'state', 'dsh-orca')
@@ -136,15 +130,42 @@ export class RunnerEngine {
     this.binResolver = opts.binResolver ?? ((_agent, bin, pathEnv) => resolveBinary(bin, pathEnv))
     this.proxyResolver = opts.proxyResolver ?? (() => this.getFreshProxy())
     this.bus.setMaxListeners(100)
-    this.store.reconcileStaleRuns(isPidAlive)
+    // Newly booted engine owns no prior child processes; mark all pre-restart active runs interrupted.
+    this.store.reconcileStaleRuns(() => false)
   }
 
   close(): void {
-    for (const exec of this.active.values()) {
-      exec.cancel()
-    }
-    this.active.clear()
-    this.store.close()
+    void this.closeAsync()
+  }
+
+  async closeAsync(): Promise<void> {
+    if (this.closePromise) return this.closePromise
+    this.closing = true
+    this.bus.emit('engine:closing')
+    const inflight = [...this.active.values()]
+    for (const exec of inflight) exec.cancel()
+    this.closePromise = (async () => {
+      if (inflight.length) {
+        let drainTimer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            Promise.allSettled(inflight.map((e) => e.promise)),
+            new Promise<void>((r) => {
+              drainTimer = setTimeout(r, 3_500)
+              drainTimer.unref?.()
+            }),
+          ])
+        } finally {
+          if (drainTimer) clearTimeout(drainTimer)
+        }
+      }
+      this.active.clear()
+      if (!this.closed) {
+        this.closed = true
+        this.store.close()
+      }
+    })()
+    return this.closePromise
   }
 
   private async getFreshProxy(): Promise<ProxyInfo> {
@@ -169,7 +190,8 @@ export class RunnerEngine {
     text: string,
     title?: string,
     data?: Record<string, unknown>,
-  ): StreamEvent {
+  ): StreamEvent | null {
+    if (this.closed) return null
     const ev = this.store.appendEvent({
       runId: run.id,
       sessionId: run.sessionId,
@@ -240,15 +262,23 @@ export class RunnerEngine {
     waitMs = 25_000,
     signal?: AbortSignal,
   ): Promise<WatchResult> {
-    const build = (changed: boolean): WatchResult => ({
-      sessionId,
-      latestSeq: this.store.latestSeq(sessionId),
-      changed,
-      plan: this.store.getPlan(sessionId),
-      runs: this.store.listRuns(sessionId),
-      events: this.store.listEvents(sessionId, afterSeq, 300),
-    })
+    const build = (changed: boolean): WatchResult => {
+      if (this.closed) {
+        return { sessionId, latestSeq: afterSeq, changed: false, plan: null, runs: [], events: [] }
+      }
+      const events = this.store.listEvents(sessionId, afterSeq, 300)
+      const deliveredSeq = events.length ? events[events.length - 1]!.seq : afterSeq
+      return {
+        sessionId,
+        latestSeq: deliveredSeq,
+        changed,
+        plan: this.store.getPlan(sessionId),
+        runs: this.store.listRuns(sessionId),
+        events,
+      }
+    }
 
+    if (this.closing || this.closed) return build(false)
     if (this.store.latestSeq(sessionId) > afterSeq) {
       return build(true)
     }
@@ -264,6 +294,7 @@ export class RunnerEngine {
         settled = true
         clearTimeout(timer)
         this.bus.off(`session:${sessionId}`, onChange)
+        this.bus.off('engine:closing', onAbort)
         signal?.removeEventListener('abort', onAbort)
         resolveWait(flag)
       }
@@ -272,16 +303,20 @@ export class RunnerEngine {
       const timer = setTimeout(() => done(false), Math.min(waitMs, 60_000))
       timer.unref?.()
       this.bus.on(`session:${sessionId}`, onChange)
+      this.bus.on('engine:closing', onAbort)
       signal?.addEventListener('abort', onAbort, { once: true })
       if ((this.sessionChangeVersion.get(sessionId) ?? 0) !== startVersion) {
         done(true)
       }
     })
 
-    return build(changed || this.store.latestSeq(sessionId) > afterSeq)
+    return build(changed || (!this.closed && this.store.latestSeq(sessionId) > afterSeq))
   }
 
   async dispatch(req: DispatchRequest): Promise<CliRun> {
+    if (this.closing || this.closed) {
+      throw new Error('Orca 引擎正在关闭，无法派发新任务')
+    }
     if (!this.store.isAgentEnabled(req.agent)) {
       throw new Error(`本机 AI 工具 ${req.agent} 已在设置中停用`)
     }
@@ -359,6 +394,7 @@ export class RunnerEngine {
       let failureError: string | undefined
       let status: RunStatus = 'failed'
 
+      try {
       const tryAcp = Boolean(adapter.acp)
       let ranAcp = false
 
@@ -380,12 +416,14 @@ export class RunnerEngine {
               mode: adapter.acp.mode,
               timeoutMs,
               onPid: (pid) => {
-                this.store.updateRun(runId, { pid, status: 'running', summary: 'ACP 会话运行中…' })
-                this.notifySession(req.sessionId)
+                if (!this.closed) {
+                  this.store.updateRun(runId, { pid, status: 'running', summary: 'ACP 会话运行中…' })
+                  this.notifySession(req.sessionId)
+                }
               },
               onSessionId: (sid) => {
                 cliSessionId = sid
-                this.store.updateRun(runId, { cliSessionId: sid })
+                if (!this.closed) this.store.updateRun(runId, { cliSessionId: sid })
               },
               onEvent: (ev) => {
                 this.emitEvent(ref, ev.kind, ev.text, ev.title, ev.data)
@@ -399,12 +437,16 @@ export class RunnerEngine {
           finalText = res.text
           if (res.sessionId) cliSessionId = res.sessionId
           usage = res.usage
-          if (canceled) {
+          if (canceled || res.stopReason === 'cancelled') {
             status = 'canceled'
             failureError = '用户取消执行'
-          } else if (res.stopReason === 'refused') {
+          } else if (
+            res.stopReason === 'refused' ||
+            res.stopReason === 'max_tokens' ||
+            res.stopReason === 'max_turn_requests'
+          ) {
             status = 'failed'
-            failureError = 'ACP 代理拒绝了该请求'
+            failureError = `ACP 代理提前中止 (${res.stopReason})`
           } else {
             status = 'succeeded'
           }
@@ -448,7 +490,7 @@ export class RunnerEngine {
             })
 
         activeProtocol = built.protocol
-        this.store.updateRun(runId, { protocol: activeProtocol })
+        if (!this.closed) this.store.updateRun(runId, { protocol: activeProtocol })
 
         const execResult = await this.runExecProcess({
           ref,
@@ -464,18 +506,25 @@ export class RunnerEngine {
             }
           },
           onPid: (pid) => {
-            this.store.updateRun(runId, { pid, status: 'running', summary: `${adapter.profile.label} 执行中…` })
-            this.notifySession(req.sessionId)
+            if (!this.closed) {
+              this.store.updateRun(runId, { pid, status: 'running', summary: `${adapter.profile.label} 执行中…` })
+              this.notifySession(req.sessionId)
+            }
           },
           onSessionId: (sid) => {
             cliSessionId = sid
-            this.store.updateRun(runId, { cliSessionId: sid })
+            if (!this.closed) this.store.updateRun(runId, { cliSessionId: sid })
           },
         })
 
         exitCode = execResult.exitCode
         signal = execResult.signal
-        const resultFileText = existsSync(resultFile) ? readFileSync(resultFile, 'utf8') : undefined
+        let resultFileText: string | undefined
+        try {
+          if (existsSync(resultFile)) resultFileText = readFileSync(resultFile, 'utf8')
+        } catch {
+          // Non-fatal: fall back to parsed stdout.
+        }
         const extracted = adapter.extractFinal({ stdout: execResult.stdout, resultFileText })
         finalText = extracted.text || execResult.stdout.trim()
         if (extracted.sessionId) cliSessionId = extracted.sessionId
@@ -499,10 +548,21 @@ export class RunnerEngine {
         }
       }
 
-      const artifacts = scanArtifacts(outputDir)
+      let artifacts: RunArtifact[] = []
+      try {
+        artifacts = scanArtifacts(outputDir)
+      } catch (scanErr) {
+        this.emitEvent(
+          ref,
+          'stderr',
+          `扫描产物目录失败：${scanErr instanceof Error ? scanErr.message : String(scanErr)}`,
+        )
+      }
       const finishedAt = new Date().toISOString()
       const durationMs = Math.max(0, Date.now() - startedMs)
       const summary = summarizeResult(finalText, artifacts, failureError)
+
+      if (this.closed) return created
 
       const updated =
         this.store.updateRun(runId, {
@@ -524,7 +584,10 @@ export class RunnerEngine {
       if (req.stepId) {
         const stepStatus: StepStatus =
           status === 'succeeded' ? 'done' : status === 'canceled' ? 'canceled' : 'failed'
-        this.store.updateStepStatus(req.sessionId, req.stepId, { status: stepStatus, runId })
+        this.store.updateStepStatus(req.sessionId, req.stepId, {
+          status: stepStatus,
+          expectedRunId: runId,
+        })
       }
 
       this.emitEvent(
@@ -535,9 +598,37 @@ export class RunnerEngine {
         { status, durationMs, artifactsCount: artifacts.length },
       )
 
-      this.active.delete(runId)
       return updated
+      } catch (unexpected) {
+        const msg = unexpected instanceof Error ? unexpected.message : String(unexpected)
+        const finishedAt = new Date().toISOString()
+        const durationMs = Math.max(0, Date.now() - startedMs)
+        if (!this.closed) {
+          const failed =
+            this.store.updateRun(runId, {
+              status: 'failed',
+              summary: msg.slice(0, 300),
+              error: msg,
+              updatedAt: finishedAt,
+              finishedAt,
+              durationMs,
+            }) ?? created
+          if (req.stepId) {
+            this.store.updateStepStatus(req.sessionId, req.stepId, {
+              status: 'failed',
+              expectedRunId: runId,
+            })
+          }
+          this.emitEvent(ref, 'error', `运行收尾异常：${msg}`, '异常结束')
+          return failed
+        }
+        return created
+      } finally {
+        this.active.delete(runId)
+      }
     })()
+
+    executionPromise.catch(() => {})
 
     this.active.set(runId, {
       runId,
@@ -730,32 +821,29 @@ export class RunnerEngine {
   }
 
   async cancelRun(runId: string): Promise<CliRun | null> {
+    if (this.closed) return null
     const existing = this.store.getRun(runId)
     if (!existing) return null
     const inflight = this.active.get(runId)
     if (inflight) {
       inflight.cancel()
+      let cancelTimer: ReturnType<typeof setTimeout> | undefined
       try {
         return await Promise.race([
           inflight.promise,
-          new Promise<CliRun | null>((r) => setTimeout(() => r(this.store.getRun(runId)), 3_000)),
+          new Promise<CliRun | null>((r) => {
+            cancelTimer = setTimeout(() => r(this.closed ? null : this.store.getRun(runId)), 3_000)
+            cancelTimer.unref?.()
+          }),
         ])
       } catch {
-        return this.store.getRun(runId)
+        return this.closed ? null : this.store.getRun(runId)
+      } finally {
+        if (cancelTimer) clearTimeout(cancelTimer)
       }
     }
     if (!isTerminal(existing.status)) {
-      if (existing.pid && isPidAlive(existing.pid)) {
-        try {
-          process.kill(-existing.pid, 'SIGTERM')
-        } catch {
-          try {
-            process.kill(existing.pid, 'SIGTERM')
-          } catch {
-            // ignore
-          }
-        }
-      }
+      // Never signal an unowned PID (it may have been reused after a restart); mark interrupted/canceled safely.
       const now = new Date().toISOString()
       const updated = this.store.updateRun(runId, {
         status: 'canceled',
@@ -764,7 +852,10 @@ export class RunnerEngine {
         updatedAt: now,
       })
       if (existing.stepId) {
-        this.store.updateStepStatus(existing.sessionId, existing.stepId, { status: 'canceled' })
+        this.store.updateStepStatus(existing.sessionId, existing.stepId, {
+          status: 'canceled',
+          expectedRunId: runId,
+        })
       }
       this.notifySession(existing.sessionId)
       return updated
@@ -775,6 +866,16 @@ export class RunnerEngine {
   async retryRun(runId: string, overrideAgent?: AgentId): Promise<CliRun> {
     const prev = this.store.getRun(runId)
     if (!prev) throw new Error(`未找到原运行记录：${runId}`)
+    if (!isTerminal(prev.status) || this.active.has(runId)) {
+      throw new Error('该运行仍在进行中，请先取消后再重试')
+    }
+    if (prev.stepId) {
+      const plan = this.store.getPlan(prev.sessionId)
+      const step = plan?.steps.find((s) => s.id === prev.stepId)
+      if (step?.runId && this.active.has(step.runId)) {
+        throw new Error('该步骤已有新的运行正在进行，请勿重复重试')
+      }
+    }
     return this.dispatch({
       sessionId: prev.sessionId,
       stepId: prev.stepId,

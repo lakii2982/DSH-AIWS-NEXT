@@ -54,6 +54,9 @@ describe('OrcaRemote Typert Service', () => {
     const toggled = await service.setAgent('opencode', false)
     expect(toggled.find((a) => a.id === 'opencode')?.enabled).toBe(false)
 
+    const doc = await service.doctor()
+    expect(doc.proxy.env).toEqual({})
+
     await expect(service.cancelRun('ses-x' as SessionId, 'non-existent')).rejects.toThrow('找不到该运行')
   })
 })

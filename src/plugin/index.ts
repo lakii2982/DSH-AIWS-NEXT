@@ -6,6 +6,7 @@
  *  - `orca/*` Typert Remote service for real-time UI streaming & direct controls
  *  - 6 orthogonal `orca_*` tools + Orca System Prompt on top-level `dsh-orca` sessions
  */
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -42,10 +43,10 @@ export const Config = s.object({
 })
 
 export function apply(ctx: Context, config: OrcaPluginConfig = {}): void {
-  const engine = new RunnerEngine({ stateDir: config.stateDir || undefined })
-  ctx.effect(() => () => {
-    engine.close()
-  })
+  const profileDir = (ctx.get('profileContext') as { dir?: string } | undefined)?.dir
+  const defaultStateDir = profileDir ? join(profileDir, 'state', 'dsh-orca') : undefined
+  const engine = new RunnerEngine({ stateDir: config.stateDir || defaultStateDir })
+  ctx.effect(() => () => engine.closeAsync())
 
   ctx.plugin(OrcaRemote, engine)
 
@@ -86,10 +87,14 @@ export function apply(ctx: Context, config: OrcaPluginConfig = {}): void {
 
     const tools = createOrcaTools(engine, {
       sessionId: agent.id,
-      getDefaultCwd: () =>
-        typeof agent.session.header.cwd === 'string' && agent.session.header.cwd
+      getDefaultCwd: () => {
+        const wd = ctx.get('workingDirectory') as { get?(session: Agent['session']): string | undefined } | undefined
+        const dynamicCwd = wd?.get?.(agent.session)
+        if (typeof dynamicCwd === 'string' && dynamicCwd) return dynamicCwd
+        return typeof agent.session.header.cwd === 'string' && agent.session.header.cwd
           ? agent.session.header.cwd
-          : process.cwd(),
+          : process.cwd()
+      },
     })
 
     for (const spec of tools) {

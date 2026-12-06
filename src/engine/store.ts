@@ -20,6 +20,8 @@ type StepPatch = {
   status?: StepStatus
   runId?: string
   assignedAgent?: AgentId | 'self'
+  /** Only apply the update if the step currently points to this runId. */
+  expectedRunId?: string
 }
 
 function readPlan(row: Row): SessionPlan {
@@ -244,6 +246,7 @@ export class OrcaStore {
       const plan = this.getPlan(sessionId)
       const step = plan?.steps.find(candidate => candidate.id === stepId)
       if (!plan || !step) return null
+      if (patch.expectedRunId !== undefined && step.runId !== patch.expectedRunId) return plan
       const updatedAt = new Date().toISOString()
       step.status = patch.status ?? step.status
       step.runId = patch.runId ?? (patch.status === 'pending' ? undefined : step.runId)
@@ -389,6 +392,17 @@ export class OrcaStore {
           finishedAt: at,
           durationMs: Number.isFinite(elapsed) ? Math.max(0, elapsed) : undefined,
         }))
+        if (run.stepId) {
+          const plan = this.getPlan(run.sessionId)
+          const step = plan?.steps.find(candidate => candidate.id === run.stepId)
+          if (plan && step && step.runId === run.id && step.status === 'running') {
+            step.status = 'failed'
+            step.updatedAt = at
+            plan.updatedAt = at
+            plan.version += 1
+            this.#writePlan(plan)
+          }
+        }
         this.appendEvent({
           runId: run.id,
           sessionId: run.sessionId,

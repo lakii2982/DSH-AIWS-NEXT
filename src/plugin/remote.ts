@@ -38,6 +38,20 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+function sanitizeProxyUrl(raw: string | null): string | null {
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.username || parsed.password) {
+      parsed.username = ''
+      parsed.password = ''
+    }
+    return parsed.toString().replace(/\/$/, '')
+  } catch {
+    return raw.replace(/\/\/[^/@]+@/, '//')
+  }
+}
+
 function assertAgentId(value: unknown): AgentId {
   if (typeof value !== 'string' || !(ALL_AGENT_IDS as readonly string[]).includes(value)) {
     throw new RemoteError('gateway/bad-request', `不支持的本机代理标识：${String(value)}`, {})
@@ -66,7 +80,7 @@ export class OrcaRemote extends TypertRemoteService {
   async watch(
     sessionId: SessionId,
     afterSeq: number,
-    waitMs = 25_000,
+    waitMs?: number,
     signal?: AbortSignal,
   ): Promise<WatchResult> {
     if (typeof sessionId !== 'string' || !sessionId.trim()) {
@@ -85,7 +99,16 @@ export class OrcaRemote extends TypertRemoteService {
 
   async doctor(): Promise<DoctorCheckResult> {
     this.assertOwner()
-    return this.engine.doctor()
+    const report = await this.engine.doctor()
+    return {
+      ...report,
+      proxy: {
+        ...report.proxy,
+        url: sanitizeProxyUrl(report.proxy.url),
+        socks: sanitizeProxyUrl(report.proxy.socks),
+        env: {},
+      },
+    }
   }
 
   async setAgent(agent: AgentId, enabled: boolean): Promise<AgentInfo[]> {

@@ -126,23 +126,20 @@ export function OrcaView({
           )
           if (!active || controller.signal.aborted) return
           setError(null)
-          latestSeq = update.latestSeq
-          if (update.changed) {
-            setSnapshot((prev) => {
-              const seen = new Set((prev?.events ?? []).map((e) => e.seq))
-              const merged = [
-                ...(prev?.events ?? []),
-                ...update.events.filter((e) => !seen.has(e.seq)),
-              ].slice(-400)
-              return {
-                sessionId: update.sessionId,
-                latestSeq: update.latestSeq,
-                plan: update.plan,
-                runs: update.runs,
-                events: merged,
-              }
-            })
-          }
+          latestSeq = Math.max(latestSeq, update.latestSeq)
+          setSnapshot((prev) => {
+            const seen = new Set((prev?.events ?? []).map((e) => e.seq))
+            const merged = update.events.length
+              ? [...(prev?.events ?? []), ...update.events.filter((e) => !seen.has(e.seq))].slice(-400)
+              : (prev?.events ?? [])
+            return {
+              sessionId: update.sessionId,
+              latestSeq,
+              plan: update.plan,
+              runs: update.runs,
+              events: merged,
+            }
+          })
         } catch (err) {
           if (!active || controller.signal.aborted) return
           const msg =
