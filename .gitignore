@@ -1,0 +1,8 @@
+node_modules/
+lib/
+*.tgz
+.DS_Store
+.artifacts/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
