@@ -56,6 +56,19 @@ dsh plugin --profile desktop add github:lakii2982/DSH-AIWS-NEXT#main
 
 （重启 DSH 即可加载新版本。）
 
+也可以在 DSH 里图形化更新：**插件 → 发现** 添加索引源
+`https://raw.githubusercontent.com/lakii2982/DSH-AIWS-NEXT/market/index.json`，
+索引里登记了新版本后，插件卡片会出现 **更新**，一键从对应 Git 提交安装。
+
+### 3. 发布新版本（维护者）
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+打 `v*` 标签后，`Market index` 工作流会把该版本写入 `market` 分支的索引，市场里的 **更新** 随之出现。
+需要补跑时执行 `gh workflow run market-index.yml -f tag=v0.2.0`，或本地 `node --experimental-strip-types scripts/market-index.ts --tag v0.2.0`。
+
 ---
 
 ## 本地开发与校验
