@@ -1,9 +1,27 @@
 {
   "name": "dsh-aiws-next",
   "version": "0.1.0",
-  "private": true,
   "description": "DSH Orca — a single-entrypoint local AI orchestrator plugin that dispatches Codex, Claude Code, Antigravity, and OpenCode with live streaming progress.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lakii2982/DSH-AIWS-NEXT.git"
+  },
+  "homepage": "https://github.com/lakii2982/DSH-AIWS-NEXT#readme",
+  "bugs": {
+    "url": "https://github.com/lakii2982/DSH-AIWS-NEXT/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "orca",
+    "ai-orchestrator",
+    "codex",
+    "claude-code",
+    "antigravity",
+    "opencode",
+    "acp"
+  ],
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -23,6 +41,7 @@
     "lib",
     "cordis.patch.yml",
     "docs/DESIGN.md",
+    "LICENSE",
     "README.md"
   ],
   "dsh": {

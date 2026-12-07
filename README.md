@@ -1,45 +1,70 @@
 # DSH-AIWS-NEXT（DSH 版 Orca）
 
-只与 DSH 一个主会话交互，统一分析目标、拆解任务并调度本机 **Codex、Claude Code、Antigravity (`agy`)、OpenCode** 完成执行，全程实时查看每个 CLI 的进度，直接交付验证后的结果。
+一个开源的 DeepSeek Harness (DSH) 插件：**只与 DSH 一个主会话交互，统一分析目标、拆解任务并调度本机 Codex、Claude Code、Antigravity (`agy`) 与 OpenCode 完成执行，全程实时透明展示每个 CLI 的进度，直接交付验证后的结果。**
 
-设计基线见 [docs/DESIGN.md](docs/DESIGN.md)。
+- 架构与设计基线：[docs/DESIGN.md](docs/DESIGN.md)
+- 开源协议：[MIT](LICENSE)
 
-## 快速开始
+---
 
-### 1. 检查本机 AI 工具与代理环境
+## 核心特性
 
-```bash
-pnpm doctor
-```
+- **单一入口，零审讯直跑**：只注册 1 个 DSH 预设「**Orca 本机总管**」（`dsh-orca`），保留主控直读文件与轻量脚本验货能力；简单任务直接完成，复杂任务自动拆解并并行派工。
+- **原生流式接入 4 大本机 CLI**：
+  - `codex`（OpenAI Codex CLI，`codex exec --json`）
+  - `claude`（Claude Code，`claude -p --output-format stream-json --verbose`）
+  - `antigravity`（Google Antigravity `agy acp`，握手失败自动降级流式 CLI）
+  - `opencode`（OpenCode `opencode acp`，握手失败自动降级流式 CLI）
+- **Orca 实时进度透视**：对话顶部「**Orca 进度**」页签通过长轮询实时推送任务拆解步骤、CLI 命令行/文件变更/思考/工具调用日志，支持直接点按取消与重试。
+- **macOS 环境与代理自适应**：自动合并 login-shell `PATH`、5 层代理探活（`DSH_ORCA_PROXY` → `launchctl` → `env` → `scutil --proxy` → 常见端口嗅探），避免 GUI 桌面进程找不到 CLI 或继承失效代理。
+- **单一 SQLite WAL 持久化**：基于 Node 24 内置 `node:sqlite`，重启后自动收敛孤儿任务，零外部数据库依赖。
 
-自检会核对 Node 版本、login-shell PATH、macOS 存活代理以及 4 个本机 CLI 的安装路径、版本、参数兼容与登录状态（不消耗 Token）。
+---
 
-### 2. 开发校验与打包
+## 从 GitHub 安装与一键更新
 
-```bash
-pnpm check        # typecheck + unit tests + tsdown build
-pnpm pack         # 生成 dsh-aiws-next-0.1.0.tgz 安装包
-```
-
-### 3. 安装到 DSH
-
-先在隔离 profile 中试用（或直接安装到你的日常桌面配置）：
-
-```bash
-# 隔离试装（推荐先验）
-dsh plugin --profile dsh-orca-test add /Users/lakii2982/项目/DSH-AIWS-NEXT/dsh-aiws-next-0.1.0.tgz
-
-# 正式安装到 DSH Desktop
-dsh plugin --profile desktop add /Users/lakii2982/项目/DSH-AIWS-NEXT/dsh-aiws-next-0.1.0.tgz
-```
-
-启动 DSH 后：
-1. 新建对话，选择预设 **「Orca 本机总管」**，直接交代你的任务。
-2. 点击对话顶部 **「Orca 进度」** 页签，实时查看任务拆解与每个本机 CLI 的流式执行进度（支持直接点按取消或重试）。
-3. 在 **设置 → 「本机 AI 工具」** 查看 4 个 CLI 状态、切换启停或运行一键环境自检。
-
-### 4. 真实本机 CLI 并行冒烟测试
+### 1. 安装到 DSH
 
 ```bash
-pnpm smoke codex antigravity
+# 安装到 DSH Desktop（或替换为你的自定义 profile 名）
+dsh plugin --profile desktop add github:lakii2982/DSH-AIWS-NEXT
 ```
+
+确保 `~/.dsh/profiles/desktop/package.json` 的 `dsh.profile.bundles` 包含 `"dsh-aiws-next"`：
+
+```json
+{
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "dsh-aiws-next"
+      ]
+    }
+  }
+}
+```
+
+重启 DSH 后即可在新建会话时选择预设 **「Orca 本机总管」**，并在对话顶部打开 **「Orca 进度」**，在 **设置 → 「本机 AI 工具」** 管理 4 个 CLI 与运行一键自检。
+
+### 2. 从 GitHub 更新到最新版
+
+```bash
+dsh plugin --profile desktop add github:lakii2982/DSH-AIWS-NEXT#main
+```
+
+（重启 DSH 即可加载新版本。）
+
+---
+
+## 本地开发与校验
+
+```bash
+pnpm install
+pnpm check        # TypeScript 类型检查 + Vitest 单元测试 + tsdown 构建
+pnpm doctor       # 本机代理、PATH 与 4 个 CLI 零 Token 环境自检
+pnpm smoke codex antigravity   # 真实本机 CLI 并行流式冒烟测试
+```
+
+> **提示**：由于本仓库直接包含构建产物 `lib/` 以保证 `dsh plugin add github:...` 零编译快速安装，修改源码提交前请执行 `pnpm check` 同步更新 `lib/`。
