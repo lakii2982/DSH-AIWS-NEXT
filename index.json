@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "title": "DSH Orca Plugin Market",
+  "description": "Published DSH-AIWS-NEXT (DSH Orca) plugin releases.",
+  "metadata": {},
+  "plugins": [
+    {
+      "name": "dsh-aiws-next",
+      "title": "DSH Orca 本机总管",
+      "description": "统一的 DSH 主会话编排插件：调度 Codex、Claude Code、Antigravity 与 OpenCode，实时展示进度。",
+      "author": "lakii2982",
+      "homepage": "https://github.com/lakii2982/DSH-AIWS-NEXT",
+      "repository": {
+        "url": "https://github.com/lakii2982/DSH-AIWS-NEXT"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "orca",
+          "orchestrator",
+          "codex",
+          "claude-code",
+          "opencode",
+          "antigravity"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1796606379,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lakii2982/DSH-AIWS-NEXT",
+            "commit": "01cc9faadc030484f0f9f842dbeeefdf75255cad"
+          },
+          "engines": {
+            "dsh": "^0.2.3-alpha.2"
+          }
+        }
+      ]
+    }
+  ]
+}
